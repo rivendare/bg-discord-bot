@@ -36,6 +36,7 @@ const ALLOWLIST_COLUMN = (process.env.ALLOWLIST_COLUMN || 'email').toLowerCase()
 
 const VERIFY_COOLDOWN_MS = Number(process.env.VERIFY_COOLDOWN_MS || 15000)
 const VERIFY_CHANNEL_ID = process.env.VERIFY_CHANNEL_ID || null
+const ADMIN_CHANNEL_ID = process.env.ADMIN_CHANNEL_ID || null
 
 // Validate required environment variables
 const requiredVars = {
@@ -238,6 +239,29 @@ app.get('/oauth/callback', async (req, res) => {
 
     const allowed = await isEmailAllowed(me.email)
     if (!allowed) {
+      // Notify admins if configured
+      if (ADMIN_CHANNEL_ID) {
+        try {
+          const guild = client.guilds.cache.get(rec.guildId) || (await client.guilds.fetch(rec.guildId))
+          const adminChannel = await guild.channels.fetch(ADMIN_CHANNEL_ID)
+          if (adminChannel && adminChannel.isTextBased()) {
+            const embed = new EmbedBuilder()
+              .setTitle('❌ Verification Failed - Email Not Found')
+              .setDescription(`<@${rec.uid}> attempted to verify but their email was not found in the allowlist.`)
+              .addFields(
+                { name: 'User', value: `<@${rec.uid}> (${me.username})`, inline: true },
+                { name: 'Email', value: `\`${me.email}\``, inline: true },
+                { name: 'Action Required', value: 'Add their email to the Google Sheet or manually grant the role.' }
+              )
+              .setColor(Colors.Red)
+              .setTimestamp()
+            await adminChannel.send({ embeds: [embed] })
+          }
+        } catch (err) {
+          console.error('Failed to send admin notification:', err)
+        }
+      }
+
       return res
         .status(200)
         .send(`<h2>Not on the list</h2><p>Email <code>${me.email}</code> was not found. Contact a moderator if this is an error.</p>`)
