@@ -153,7 +153,7 @@ async function makeSheets() {
 let cacheEmails = null // { set: Set<string>, at: number }
 async function isEmailAllowed(email) {
   const now = Date.now()
-  if (!cacheEmails || now - cacheEmails.at > 2 * 60_000) {
+  if (!cacheEmails || now - cacheEmails.at > 30_000) {
     const sheets = await makeSheets()
     const meta = await sheets.spreadsheets.get({ spreadsheetId: SHEET_ID })
     const title = meta.data.sheets?.[0]?.properties?.title || 'Sheet1'
