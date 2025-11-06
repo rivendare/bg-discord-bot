@@ -104,20 +104,27 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
     lastVerify.set(interaction.user.id, now)
 
-    const url = new URL('/start', PUBLIC_BASE_URL)
-    url.searchParams.set('uid', interaction.user.id)
-    url.searchParams.set('guild_id', interaction.guildId)
-
+    // Reply first to get the interaction token
     const embed = new EmbedBuilder()
       .setTitle('Playtest Verification')
       .setDescription('Click the button below to verify with your Discord account email.')
       .setColor(Colors.Green)
 
+    await interaction.reply({ ephemeral: true, embeds: [embed], components: [] })
+
+    // Generate state with interaction token for later message editing
+    const state = newState(interaction.user.id, interaction.guildId, interaction.token)
+    const url = new URL('/start', PUBLIC_BASE_URL)
+    url.searchParams.set('uid', interaction.user.id)
+    url.searchParams.set('guild_id', interaction.guildId)
+    url.searchParams.set('state', state)
+
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setLabel('Verify with Discord').setStyle(ButtonStyle.Link).setURL(url.toString())
     )
 
-    await interaction.reply({ ephemeral: true, embeds: [embed], components: [row] })
+    // Edit to add the button
+    await interaction.editReply({ embeds: [embed], components: [row] })
   } catch (e) {
     console.error('Interaction error', e)
     if (interaction.isRepliable()) {
@@ -171,10 +178,10 @@ const app = express()
 app.get('/healthz', (_req, res) => res.status(200).send('ok'))
 
 // Anti-CSRF + bind to user & guild
-const stateStore = new Map() // state -> { uid, guildId, exp }
-function newState(uid, guildId) {
+const stateStore = new Map() // state -> { uid, guildId, interactionToken, exp }
+function newState(uid, guildId, interactionToken) {
   const token = crypto.randomBytes(24).toString('hex')
-  stateStore.set(token, { uid, guildId, exp: Date.now() + 10 * 60_000 })
+  stateStore.set(token, { uid, guildId, interactionToken, exp: Date.now() + 10 * 60_000 })
   return token
 }
 function popState(token) {
@@ -185,13 +192,29 @@ function popState(token) {
   return rec
 }
 
+// Helper to edit the original /verify message
+async function editVerifyMessage(interactionToken, content, color) {
+  if (!interactionToken) return
+  try {
+    const rest = new REST({ version: '10' }).setToken(TOKEN)
+    const embed = new EmbedBuilder()
+      .setDescription(content)
+      .setColor(color)
+      .setTimestamp()
+    await rest.patch(
+      Routes.webhookMessage(CLIENT_ID, interactionToken, '@original'),
+      { body: { embeds: [embed], components: [] } }
+    )
+  } catch (err) {
+    console.error('Failed to edit verify message:', err)
+  }
+}
+
 // Step 1: Begin OAuth
 app.get('/start', (req, res) => {
-  const uid = String(req.query.uid || '')
-  const guildId = String(req.query.guild_id || GUILD_ID)
-  if (!uid || !guildId) return res.status(400).send('Missing uid or guild_id')
+  const state = String(req.query.state || '')
+  if (!state) return res.status(400).send('Missing state')
 
-  const state = newState(uid, guildId)
   const params = new URLSearchParams({
     client_id: OAUTH_CLIENT_ID,
     response_type: 'code',
@@ -262,6 +285,13 @@ app.get('/oauth/callback', async (req, res) => {
         }
       }
 
+      // Update Discord message
+      await editVerifyMessage(
+        rec.interactionToken,
+        `❌ **Verification Failed**\n\nYour email (\`${me.email}\`) was not found in the allowlist. Please contact a moderator if this is an error.`,
+        Colors.Red
+      )
+
       return res
         .status(200)
         .send(`<h2>Not on the list</h2><p>Email <code>${me.email}</code> was not found. Contact a moderator if this is an error.</p>`)
@@ -275,6 +305,13 @@ app.get('/oauth/callback', async (req, res) => {
     if (!member.roles.cache.has(PLAYTEST_ROLE_ID)) {
       await member.roles.add(PLAYTEST_ROLE_ID)
     }
+
+    // Update Discord message
+    await editVerifyMessage(
+      rec.interactionToken,
+      `✅ **Verification Successful!**\n\nYour playtester role has been granted. You can dismiss this message.`,
+      Colors.Green
+    )
 
     res
       .status(200)
